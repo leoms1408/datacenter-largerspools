@@ -2,10 +2,12 @@
 
 This mod adds custom cable spool lengths to Data Center, configurable per cable type.
 
+[![](https://dcbadge.limes.pink/api/server/r3mg4g8Cbg)](https://discord.gg/r3mg4g8Cbg)
 ## Features
 
 - Additional spool lengths available in the shop
 - Each length is offered as a **regular** and an **RGB** (custom colour) variant
+
 ## Requirements
 
 - [MelonLoader](https://melonwiki.xyz/) v0.7.2 or newer
