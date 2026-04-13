@@ -1,12 +1,14 @@
 # Larger Cable Spools
 
-This mod adds custom cable spool lengths to Data Center, configurable per cable type.
+This mod adds custom cable spool lengths to Data Center, configurable per cable type via a JSON file — no recompile needed.
 
 [![](https://dcbadge.limes.pink/api/server/r3mg4g8Cbg)](https://discord.gg/r3mg4g8Cbg)
+
 ## Features
 
 - Additional spool lengths available in the shop
 - Each length is offered as a **regular** and an **RGB** (custom colour) variant
+- Lengths are fully configurable in `UserData/LargerSpools.json`
 
 ## Requirements
 
@@ -16,38 +18,54 @@ This mod adds custom cable spool lengths to Data Center, configurable per cable 
 
 1. Install MelonLoader for Data Center if you haven't already
 2. Drop `larger-spools.dll` into your `Data Center/Mods/` folder
-3. Launch the game — the new spool sizes appear in the shop immediately
+3. Launch the game — `UserData/LargerSpools.json` is created automatically on first run
+4. Edit the JSON to add or change lengths, then restart the game
 
 ## Configuration
 
-Lengths are defined in `SpinnerDefinitions.cs` inside `LengthList.ByType`.  
-The key is the vanilla `CableSpinner.cableType` value.
+On first launch the mod writes `UserData/LargerSpools.json` with default values:
 
-```csharp
-internal static readonly Dictionary<int, LengthDef[]> ByType =
-    new Dictionary<int, LengthDef[]>
-    {
-        // cableType 0: one extra length at 500m, 1.5× base price
-        { 0, new[] { new LengthDef(500f, 1.5f, "500m") } },
-
-        // cableType 1: two extra lengths
-        { 1, new[] { new LengthDef(1000f, 3.0f, "1000m"),
-                     new LengthDef(2000f, 5.0f, "2000m") } },
-    };
+```json
+{
+  "cable_types": {
+    "0": [
+      { "length_m": 500,  "price_multiplier": 2.0 },
+      { "length_m": 1000, "price_multiplier": 3.0 },
+      { "length_m": 2000, "price_multiplier": 5.0 }
+    ]
+  }
+}
 ```
 
-`LengthDef(lengthMeters, priceMultiplier, guidSuffix)`
+The key is the vanilla `CableSpinner.cableType` value.  
+You can add entries for other cable types the same way:
 
-| Parameter        | Description                                      |
-|------------------|--------------------------------------------------|
-| `lengthMeters`   | Spool length in metres                           |
-| `priceMultiplier`| Price relative to the vanilla spool of that type |
-| `guidSuffix`     | Unique string appended to the save GUID — **never change after first use** |
+```json
+{
+  "cable_types": {
+    "0": [
+      { "length_m": 500,  "price_multiplier": 2.0 },
+      { "length_m": 1000, "price_multiplier": 3.0 }
+    ],
+    "1": [
+      { "length_m": 500,  "price_multiplier": 2.0 },
+      { "length_m": 2000, "price_multiplier": 5.0 }
+    ]
+  }
+}
+```
 
-Cable types not listed in `ByType` receive no additional lengths.
+| Field              | Description                                                        |
+|--------------------|--------------------------------------------------------------------|
+| `length_m`         | Spool length in metres (must be > 0)                               |
+| `price_multiplier` | Price relative to the vanilla spool of that cable type             |
 
-> **Important:** Do not reorder or remove existing entries after a save has been created.  
-> PrefabIDs are computed from the position in the dictionary and the `MaxPerType` constant (16).
+Each cable type supports up to **16** custom lengths.  
+Cable types not listed in the JSON receive no additional lengths.
+
+> **Important:** Once a save has been created, **do not change existing `length_m` values**.  
+> The save GUID is derived from the length; changing it will break existing saves for that spool.  
+> To add new lengths, append entries — never reorder or remove existing ones.
 
 ## Notes
 

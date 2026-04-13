@@ -16,7 +16,7 @@ namespace LargerCableSpinners
     {
         private static void Postfix(MainGameManager __instance)
         {
-            MelonLogger.Msg("[Larger Spools] MainGameManager.Awake → setting up registry.");
+            MelonLogger.Msg("MainGameManager.Awake → setting up registry.");
             Core.SetupRegistry(__instance);
         }
     }
@@ -34,7 +34,7 @@ namespace LargerCableSpinners
         {
             if (Core.Registry.Count == 0)
             {
-                MelonLogger.Warning("[Larger Spools] Registry empty after Awake — retrying in Start.");
+                MelonLogger.Warning("Registry empty after Awake — retrying in Start.");
                 Core.SetupRegistry(__instance);
             }
         }

@@ -6,7 +6,7 @@ using Il2Cpp;
 using MelonLoader;
 using UnityEngine;
 
-[assembly: MelonInfo(typeof(LargerCableSpinners.Core), "Larger Cable Spools", "1.0.0", "leoms1408")]
+[assembly: MelonInfo(typeof(LargerCableSpinners.Core), "Larger Cable Spools", "1.1.0", "leoms1408")]
 [assembly: MelonGame("Waseku", "Data Center")]
 
 namespace LargerCableSpinners
@@ -31,16 +31,25 @@ namespace LargerCableSpinners
         // appear in cableSpinnerPrefab.  Index used to compute custom prefabIDs.
         internal static readonly List<VanillaType> VanillaTypes = new();
 
+        // Cache: vanilla prefabID → vanilla GameObject. Built in SetupRegistry.
+        // Avoids a linear scan of the entire prefab array on every purchase.
+        internal static readonly Dictionary<int, GameObject> BasePrefabCache = new();
+
         // Inactive holder so template GOs are never visible to the world tracker.
         internal static GameObject TemplateHolder { get; private set; }
 
-        // MOD_ID_BASE + (typeIndex * LengthList.All.Length) + lengthIndex = prefabID
+        // MOD_ID_BASE + (typeIndex * LengthList.MaxPerType) + lengthIndex = prefabID
         internal const int MOD_ID_BASE = 100;
+
+        // Guard: prevents AddShopItems from running twice for the same scene load.
+        private bool _shopSetupDone;
 
         public override void OnInitializeMelon()
         {
+            var config = ConfigManager.Load();
+            LengthList.LoadFromConfig(config);
             HarmonyInstance.PatchAll();
-            LoggerInstance.Msg("Larger Cable Spools v1.0.0 loaded!");
+            LoggerInstance.Msg("Larger Cable Spools v1.1.0 loaded!");
         }
 
         // -----------------------------------------------------------------------
@@ -53,18 +62,19 @@ namespace LargerCableSpinners
         {
             Registry.Clear();
             VanillaTypes.Clear();
+            BasePrefabCache.Clear();
 
             var prefabs = mgm.cableSpinnerPrefab;
             if (prefabs == null || prefabs.Length == 0)
             {
-                MelonLogger.Warning("[Larger Spools] cableSpinnerPrefab is empty — skipping setup.");
+                MelonLogger.Warning("cableSpinnerPrefab is empty — skipping setup.");
                 return;
             }
 
             // --- Step 1: scan vanilla range, group by cableType, keep shortest per type ---
             // Indices >= MOD_ID_BASE belong to us (possibly from a prior run).
             int scanLimit = System.Math.Min(prefabs.Length, MOD_ID_BASE);
-            MelonLogger.Msg($"[Larger Spools] Scanning vanilla range [0..{scanLimit - 1}] " +
+            MelonLogger.Msg($"Scanning vanilla range [0..{scanLimit - 1}] " +
                             $"(array length = {prefabs.Length}).");
 
             // key = cableType, value = (shortest length seen, prefabID of that entry)
@@ -83,13 +93,17 @@ namespace LargerCableSpinners
                 int pid      = usable  != null ? usable.prefabID   : i;
                 int cableTyp = spinner != null ? spinner.cableType : 0;
 
+                // Populate the base-prefab cache for every vanilla entry.
+                if (!BasePrefabCache.ContainsKey(pid))
+                    BasePrefabCache[pid] = go;
+
                 if (!bestPerType.TryGetValue(cableTyp, out var existing) || len < existing.len)
                     bestPerType[cableTyp] = (len, pid);
             }
 
             if (bestPerType.Count == 0)
             {
-                MelonLogger.Error("[Larger Spools] No valid vanilla CableSpinner found.");
+                MelonLogger.Error("No valid vanilla CableSpinner found.");
                 return;
             }
 
@@ -98,14 +112,14 @@ namespace LargerCableSpinners
             {
                 var (len, pid) = kv.Value;
                 int cableTyp = kv.Key;
-                MelonLogger.Msg($"[Larger Spools]   base type [{VanillaTypes.Count}]: " +
+                MelonLogger.Msg($"  base type [{VanillaTypes.Count}]: " +
                                 $"prefabID={pid}, cableType={cableTyp}, length={len}m");
                 VanillaTypes.Add(new VanillaType { PrefabID = pid, CableType = cableTyp });
             }
 
             if (VanillaTypes.Count == 0)
             {
-                MelonLogger.Error("[Larger Spools] No base vanilla types found.");
+                MelonLogger.Error("No base vanilla types found.");
                 return;
             }
 
@@ -151,13 +165,13 @@ namespace LargerCableSpinners
                         template.name = $"CableSpinner_template_{id}";
                     extended[id] = template;
 
-                    MelonLogger.Msg($"[Larger Spools] Registered '{vt.DisplayName} – {ld.LengthMeters}m': " +
+                    MelonLogger.Msg($"Registered '{vt.DisplayName} – {ld.LengthMeters}m': " +
                                     $"prefabID={id}, basePrefabID={vt.PrefabID}");
                 }
             }
 
             mgm.cableSpinnerPrefab = extended;
-            MelonLogger.Msg($"[Larger Spools] Setup complete: {VanillaTypes.Count} types, " +
+            MelonLogger.Msg($"Setup complete: {VanillaTypes.Count} types, " +
                             $"up to {LengthList.MaxPerType} lengths each → IDs {MOD_ID_BASE}–{requiredLength - 1}");
         }
 
@@ -165,28 +179,41 @@ namespace LargerCableSpinners
         // Clones the vanilla prefab identified by entry.BasePrefabID, applies the
         // custom length and prefabID.  parent != null → stored under TemplateHolder
         // (invisible to world tracker); null → live delivery clone.
+        //
+        // Uses BasePrefabCache for O(1) lookup; falls back to linear scan only
+        // if the cache misses (e.g. called before SetupRegistry fully ran).
         // -----------------------------------------------------------------------
         internal static GameObject BuildSpinnerPrefab(MainGameManager mgm, int prefabID,
                                                       SpinnerEntry entry, Transform parent = null)
         {
-            // Locate the correct vanilla prefab by prefabID.
             GameObject basePrefab = null;
-            var arr = mgm.cableSpinnerPrefab;
-            for (int i = 0; i < arr.Length; i++)
+
+            // Fast path: dictionary lookup.
+            if (BasePrefabCache.TryGetValue(entry.BasePrefabID, out var cached))
             {
-                var go = arr[i];
-                if (go == null) continue;
-                var u = go.GetComponent<UsableObject>();
-                if (u != null && u.prefabID == entry.BasePrefabID)
+                basePrefab = cached;
+            }
+            else
+            {
+                // Slow path fallback: linear scan.
+                var arr = mgm.cableSpinnerPrefab;
+                for (int i = 0; i < arr.Length; i++)
                 {
-                    basePrefab = go;
-                    break;
+                    var go = arr[i];
+                    if (go == null) continue;
+                    var u = go.GetComponent<UsableObject>();
+                    if (u != null && u.prefabID == entry.BasePrefabID)
+                    {
+                        basePrefab = go;
+                        BasePrefabCache[entry.BasePrefabID] = go; // warm the cache
+                        break;
+                    }
                 }
             }
 
             if (basePrefab == null)
             {
-                MelonLogger.Error($"[Larger Spools] Base prefab (prefabID={entry.BasePrefabID}) not found.");
+                MelonLogger.Error($"Base prefab (prefabID={entry.BasePrefabID}) not found.");
                 return null;
             }
 
@@ -212,15 +239,21 @@ namespace LargerCableSpinners
 
         // -----------------------------------------------------------------------
         // Scene load hook — injects shop buttons after every non-menu load.
+        // Resets the deduplication flag so items are (re-)added each scene.
         // -----------------------------------------------------------------------
         public override void OnSceneWasLoaded(int buildIndex, string sceneName)
         {
-            if (buildIndex != 0)
-                MelonCoroutines.Start(AddShopItems());
+            if (buildIndex == 0) return;
+            _shopSetupDone = false;
+            MelonCoroutines.Start(AddShopItems());
         }
 
         // -----------------------------------------------------------------------
-        // Waits for the shop to initialise, then injects buttons into "HL Mods".
+        // Waits for the shop to initialise (poll loop instead of a fixed delay),
+        // then injects buttons into "HL Mods".
+        //
+        // The deduplication flag (_shopSetupDone) prevents a second coroutine
+        // started in the same scene from adding buttons twice.
         //
         // For each vanilla cable type × each custom length:
         //   (a) regular button  — default cable colour
@@ -228,13 +261,29 @@ namespace LargerCableSpinners
         // -----------------------------------------------------------------------
         private IEnumerator AddShopItems()
         {
-            yield return new WaitForSeconds(1.5f);
+            // Poll until the shop is ready, bail out after 15 seconds.
+            float waited = 0f;
+            MainGameManager mgm  = null;
+            Il2Cpp.ComputerShop shop = null;
 
-            var mgm = MainGameManager.instance;
-            if (mgm == null) { LoggerInstance.Warning("[Larger Spools] MGM null — shop skipped."); yield break; }
+            while (waited < 15f)
+            {
+                mgm  = MainGameManager.instance;
+                shop = mgm?.computerShop;
+                if (shop != null) break;
+                waited += UnityEngine.Time.unscaledDeltaTime;
+                yield return null;
+            }
 
-            var shop = mgm.computerShop;
-            if (shop == null) { LoggerInstance.Warning("[Larger Spools] Shop null — skipped."); yield break; }
+            if (shop == null)
+            {
+                LoggerInstance.Warning("Shop not ready after 15 s — skipped.");
+                yield break;
+            }
+
+            // Deduplication guard: only one coroutine per scene load may proceed.
+            if (_shopSetupDone) yield break;
+            _shopSetupDone = true;
 
             // Collect all vanilla CableSpinner shop entries keyed by itemID (= prefabID).
             // These are used both as UI clone templates and as price/sprite sources.
@@ -251,14 +300,13 @@ namespace LargerCableSpinners
 
             if (vanillaShopItems.Count == 0)
             {
-                LoggerInstance.Warning("[Larger Spools] No vanilla CableSpinner shop items found — skipped.");
+                LoggerInstance.Warning("No vanilla CableSpinner shop items found — skipped.");
                 yield break;
             }
 
-            MelonLogger.Msg($"[Larger Spools] Found {vanillaShopItems.Count} vanilla CableSpinner shop item(s).");
+            MelonLogger.Msg($"Found {vanillaShopItems.Count} vanilla CableSpinner shop item(s).");
 
             // Backfill name, price, and sprite from vanilla shop items.
-            // shopItemSO.itemName is the canonical display name shown in the UI.
             foreach (var vt in VanillaTypes)
             {
                 if (vanillaShopItems.TryGetValue(vt.PrefabID, out var si))
@@ -266,13 +314,12 @@ namespace LargerCableSpinners
                     vt.DisplayName = si.shopItemSO.itemName;
                     vt.ShopPrice   = si.shopItemSO.price;
                     vt.ShopSprite  = si.shopItemSO.sprite;
-                    MelonLogger.Msg($"[Larger Spools]   type prefabID={vt.PrefabID} → '{vt.DisplayName}', price={vt.ShopPrice}");
+                    MelonLogger.Msg($"  type prefabID={vt.PrefabID} → '{vt.DisplayName}', price={vt.ShopPrice}");
                 }
                 else
                 {
-                    // No shop entry found — use a safe fallback so buttons still appear.
                     vt.DisplayName = $"Cable Spool (type {vt.CableType})";
-                    MelonLogger.Warning($"[Larger Spools]   No shop item for prefabID={vt.PrefabID} — using fallback name.");
+                    MelonLogger.Warning($"  No shop item for prefabID={vt.PrefabID} — using fallback name.");
                 }
             }
 
@@ -281,13 +328,13 @@ namespace LargerCableSpinners
             foreach (var si in vanillaShopItems.Values) { templateSource = si; break; }
 
             var shopParent = shop.shopItemParent;
-            if (shopParent == null) { LoggerInstance.Warning("[Larger Spools] shopItemParent null."); yield break; }
+            if (shopParent == null) { LoggerInstance.Warning("shopItemParent null."); yield break; }
 
             var modsTransform = shopParent.transform.Find("HL Mods");
             if (modsTransform != null)
                 shopParent = modsTransform.gameObject;
             else
-                LoggerInstance.Warning("[Larger Spools] 'HL Mods' not found — falling back to shopItemParent.");
+                LoggerInstance.Warning("'HL Mods' not found — falling back to shopItemParent.");
 
             float itemHeight = 0f;
             var sourceRt = templateSource.GetComponent<UnityEngine.RectTransform>();
@@ -300,8 +347,6 @@ namespace LargerCableSpinners
             {
                 var vt = VanillaTypes[typeIdx];
 
-                // If we couldn't find a shop item for this type, fall back to
-                // the template source price/sprite so we always add buttons.
                 int    basePrice  = vt.ShopPrice  > 0 ? vt.ShopPrice  : templateSource.shopItemSO.price;
                 Sprite baseSprite = vt.ShopSprite != null ? vt.ShopSprite : templateSource.shopItemSO.sprite;
 
@@ -338,7 +383,7 @@ namespace LargerCableSpinners
             }
 
             UnityEngine.Canvas.ForceUpdateCanvases();
-            LoggerInstance.Msg($"[Larger Spools] Added {addedCount} shop button(s).");
+            LoggerInstance.Msg($"Added {addedCount} shop button(s).");
         }
 
         // -----------------------------------------------------------------------
@@ -370,7 +415,7 @@ namespace LargerCableSpinners
             var shopItem = cloned.GetComponent<ShopItem>();
             if (shopItem == null)
             {
-                MelonLogger.Error($"[Larger Spools] ShopItem component missing for '{label}'.");
+                MelonLogger.Error($"ShopItem component missing for '{label}'.");
                 Object.Destroy(cloned);
                 return null;
             }
@@ -379,7 +424,7 @@ namespace LargerCableSpinners
             shopItem.guid       = guid;
             cloned.SetActive(true);
 
-            MelonLogger.Msg($"[Larger Spools] Shop button: '{label}' " +
+            MelonLogger.Msg($"Shop button: '{label}' " +
                             $"(id={prefabID}, price={price}, rgb={isCustomColor})");
             return cloned;
         }
